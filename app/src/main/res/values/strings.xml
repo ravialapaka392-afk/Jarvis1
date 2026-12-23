@@ -24,4 +24,27 @@
     <string name="error_audio_record">Could not initialize the microphone audio recorder.</string>
     <string name="error_model">Wake-word model failed: %1$s</string>
     <string name="notification_channel">Jarvis voice listener</string>
+    <string name="button_accessibility">Enable WhatsApp send access</string>
+    <string name="whatsapp_permissions_help">WhatsApp: allow Contacts. For sending, tap below and enable “Jarvis WhatsApp Send” in Settings → Accessibility → Installed apps.</string>
+    <string name="accessibility_service_name">Jarvis WhatsApp Send</string>
+    <string name="accessibility_service_description">After you confirm a WhatsApp message by voice and tap the Jarvis notification, send the exact confirmed text.</string>
+    <string name="error_accessibility_settings">Could not open Accessibility settings. Find Jarvis in your phone’s Settings → Accessibility.</string>
+    <string name="error_contacts_permission">Allow Contacts permission to find a recipient’s phone number. Turn Jarvis ON again after granting it.</string>
+    <string name="error_contact_not_found">Could not match that name to a phone contact. Check the name and try again.</string>
+    <string name="error_message_missing">I could not find the message text. No message was sent.</string>
+    <string name="error_contact_selection">That contact choice is no longer available. Try the message again.</string>
+    <string name="error_confirmation_speech">I could not hear a clear “yes” or “పంపు” (speech error %1$d). No message was sent.</string>
+    <string name="error_enable_accessibility">Enable “Jarvis WhatsApp Send” in Settings → Accessibility before sending. No message was sent.</string>
+    <string name="error_phone_number">The selected contact does not have a usable phone number.</string>
+    <string name="error_whatsapp_unavailable">WhatsApp is not installed or cannot open the message link.</string>
+    <string name="error_whatsapp_send">WhatsApp did not expose a matching Send button. Nothing was tapped; open WhatsApp and send manually.</string>
+    <string name="error_send_timed_out">Confirmation expired. Say the message again to prepare it.</string>
+    <string name="status_choose_contact">Several contacts match. Tap the Jarvis notification to choose the recipient.</string>
+    <string name="status_reading_message">Reading the recipient and message. Say “yes” or “పంపు” to confirm.</string>
+    <string name="status_listening_confirmation">Say “yes” or “పంపు” to send, or say no to cancel.</string>
+    <string name="status_message_cancelled">Message cancelled. Nothing was sent.</string>
+    <string name="status_tap_whatsapp_to_send">Confirmed. Tap this notification within 2 minutes to open WhatsApp and send.</string>
+    <string name="status_message_sent">WhatsApp Send tapped for the confirmed message.</string>
+    <string name="title_choose_contact">Choose the recipient</string>
+    <string name="prompt_confirm_message">%1$s. Message: %2$s. Say yes or పంపు to send, or say no to cancel.</string>
 </resources>

@@ -5,22 +5,29 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ComponentName
+import android.content.ContentResolver
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.ContactsContract
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.text.TextUtils
 import java.util.Locale
+import java.net.URLEncoder
 
 class JarvisService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -32,10 +39,33 @@ class JarvisService : Service() {
     private var textToSpeech: TextToSpeech? = null
     private var ttsReady = false
     private var openPendingIntent: PendingIntent? = null
+    private var pendingContactMatches = emptyList<ContactOption>()
+    private var pendingMessage: PendingMessage? = null
+    private var pendingMessageText: String? = null
+    private var sendingConfirmation = false
+    private val sendResultReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) {
+            if (intent.action != ACTION_SEND_RESULT) return
+            clearArmedWhatsAppSend()
+            val sent = intent.getBooleanExtra(EXTRA_SEND_SUCCEEDED, false)
+            val status = if (sent) getString(R.string.status_message_sent)
+            else getString(R.string.error_whatsapp_send)
+            openPendingIntent = null
+            reportStatus(status, enabled)
+            updateNotification(status)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        val filter = android.content.IntentFilter(ACTION_SEND_RESULT)
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(sendResultReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(sendResultReceiver, filter)
+        }
         textToSpeech = TextToSpeech(this) { result ->
             ttsReady = result == TextToSpeech.SUCCESS
             if (ttsReady) {
@@ -52,6 +82,11 @@ class JarvisService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> stopListening()
+            ACTION_SELECT_CONTACT -> selectContact(intent.getIntExtra(EXTRA_CONTACT_INDEX, -1))
+            ACTION_CANCEL_MESSAGE -> {
+                cancelPendingMessage()
+                resumeWakeDetection()
+            }
             else -> startListening()
         }
         return START_NOT_STICKY
@@ -175,10 +210,14 @@ class JarvisService : Service() {
         }
     }
 
-    private fun beginSpeechRecognition() {
+    private fun beginSpeechRecognition(
+        confirm: Boolean = false,
+        confirmationLanguage: String = "te-IN"
+    ) {
         if (!enabled || !recognizingCommand) return
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
             reportError(getString(R.string.error_recognition_unavailable))
+            if (confirm) cancelPendingMessage()
             resumeWakeDetection()
             return
         }
@@ -187,8 +226,10 @@ class JarvisService : Service() {
         speechRecognizer = recognizer
         recognizer.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                reportStatus(getString(R.string.status_listening_command), true)
-                updateNotification(getString(R.string.status_listening_command))
+                val status = if (confirm) getString(R.string.status_listening_confirmation)
+                else getString(R.string.status_listening_command)
+                reportStatus(status, true)
+                updateNotification(status)
             }
             override fun onBeginningOfSpeech() = Unit
             override fun onRmsChanged(rmsdB: Float) = Unit
@@ -197,13 +238,28 @@ class JarvisService : Service() {
             override fun onEvent(eventType: Int, params: Bundle?) = Unit
             override fun onPartialResults(partialResults: Bundle?) = Unit
             override fun onError(error: Int) {
-                reportError(getString(R.string.error_speech, error))
-                resumeWakeDetection()
+                if (confirm) {
+                    retryConfirmationInEnglishOrCancel(confirmationLanguage, error)
+                } else {
+                    reportError(getString(R.string.error_speech, error))
+                    resumeWakeDetection()
+                }
             }
             override fun onResults(results: Bundle?) {
                 val phrase = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull()
+                if (confirm) {
+                    if (!isSendConfirmation(phrase) &&
+                        Build.VERSION.SDK_INT < 34 &&
+                        confirmationLanguage == "te-IN"
+                    ) {
+                        beginSpeechRecognition(confirm = true, confirmationLanguage = "en-IN")
+                    } else {
+                        handleSendConfirmation(phrase)
+                    }
+                    return
+                }
                 if (phrase.isNullOrBlank()) {
                     reportError(getString(R.string.error_no_speech))
                     resumeWakeDetection()
@@ -223,18 +279,33 @@ class JarvisService : Service() {
                     arrayListOf("te-IN", "en-IN")
                 )
             } else {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "te-IN")
+                putExtra(
+                    RecognizerIntent.EXTRA_LANGUAGE,
+                    if (confirm) confirmationLanguage else "te-IN"
+                )
             }
         }
         try {
             recognizer.startListening(request)
         } catch (error: Exception) {
-            reportError(getString(R.string.error_start_recognition, error.localizedMessage ?: ""))
-            resumeWakeDetection()
+            if (confirm) {
+                retryConfirmationInEnglishOrCancel(
+                    confirmationLanguage,
+                    SpeechRecognizer.ERROR_CLIENT
+                )
+            } else {
+                reportError(getString(R.string.error_start_recognition, error.localizedMessage ?: ""))
+                resumeWakeDetection()
+            }
         }
     }
 
     private fun handleCommand(phrase: String) {
+        openPendingIntent = null
+        if (isMessageCommand(phrase)) {
+            handleMessageCommand(phrase)
+            return
+        }
         val requestedApp = extractAppName(phrase)
         if (requestedApp == null) {
             reportError(getString(R.string.error_command, phrase))
@@ -294,6 +365,332 @@ class JarvisService : Service() {
         return match?.let { it.first to it.second }
     }
 
+    private fun isMessageCommand(phrase: String): Boolean {
+        val normalized = phrase.trim().trimEnd('.', ',', '!', '?', '।').lowercase(Locale.ROOT)
+        return normalized.startsWith("send message to ") ||
+            (normalized.endsWith(" అని మెసేజ్ పంపు") && normalized.contains(" కి "))
+    }
+
+    private fun handleMessageCommand(phrase: String) {
+        if (checkSelfPermission(android.Manifest.permission.READ_CONTACTS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            reportError(getString(R.string.error_contacts_permission))
+            resumeWakeDetection()
+            return
+        }
+        val contacts = try {
+            readPhoneContacts(contentResolver)
+        } catch (error: SecurityException) {
+            reportError(getString(R.string.error_contacts_permission))
+            resumeWakeDetection()
+            return
+        }
+        val matches = findMessageMatches(phrase, contacts)
+        if (matches.isEmpty()) {
+            reportError(getString(R.string.error_contact_not_found))
+            resumeWakeDetection()
+            return
+        }
+        pendingContactMatches = matches.map { it.contact }
+        pendingMessageText = matches.first().text
+        if (matches.size == 1) {
+            confirmMessage(matches.single().contact)
+            return
+        }
+        val displayNames = ArrayList(matches.map { contactChoiceLabel(it.contact) })
+        val openReview = PendingIntent.getActivity(
+            this,
+            REVIEW_REQUEST,
+            Intent(this, MainActivity::class.java)
+                .setAction(ACTION_REVIEW_CONTACTS)
+                .putStringArrayListExtra(EXTRA_CONTACT_NAMES, displayNames)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        openPendingIntent = openReview
+        val message = getString(R.string.status_choose_contact)
+        updateNotification(message)
+        reportStatus(message, true)
+        sendBroadcast(
+            Intent(ACTION_REVIEW_CONTACTS)
+                .setPackage(packageName)
+                .putStringArrayListExtra(EXTRA_CONTACT_NAMES, displayNames)
+        )
+    }
+
+    private fun readPhoneContacts(resolver: ContentResolver): List<ContactOption> {
+        val contacts = mutableListOf<ContactOption>()
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER
+        )
+        resolver.query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            projection,
+            null,
+            null,
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " COLLATE NOCASE"
+        )?.use { cursor ->
+            val nameColumn = cursor.getColumnIndexOrThrow(
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME
+            )
+            val numberColumn = cursor.getColumnIndexOrThrow(
+                ContactsContract.CommonDataKinds.Phone.NUMBER
+            )
+            while (cursor.moveToNext()) {
+                val name = cursor.getString(nameColumn)?.trim().orEmpty()
+                val number = cursor.getString(numberColumn)?.trim().orEmpty()
+                if (name.isNotBlank() && number.isNotBlank()) {
+                    contacts += ContactOption(name, number)
+                }
+            }
+        }
+        return contacts.distinctBy { it.name.lowercase(Locale.ROOT) to normalizePhone(it.number) }
+    }
+
+    private fun findMessageMatches(
+        phrase: String,
+        contacts: List<ContactOption>
+    ): List<MessageMatch> {
+        val normalized = phrase.trim().trimEnd('.', ',', '!', '?', '।')
+        val teluguSuffix = Regex("\\s+అని\\s+మెసేజ్\\s+పంపు$")
+        if (teluguSuffix.containsMatchIn(normalized)) {
+            val withoutSuffix = normalized.replace(teluguSuffix, "").trim()
+            val delimiter = " కి "
+            return contacts.mapNotNull { contact ->
+                val recipientPrefix = contact.name.trim() + delimiter
+                if (!withoutSuffix.startsWith(recipientPrefix, ignoreCase = true)) {
+                    return@mapNotNull null
+                }
+                val text = withoutSuffix.substring(recipientPrefix.length).trim()
+                    .trimStart(',', ':', '-', ' ')
+                if (text.isBlank()) null else MessageMatch(contact, text)
+            }.distinctBy { normalizePhone(it.contact.number) }
+        }
+
+        val prefix = Regex("^send\\s+message\\s+to\\s+", RegexOption.IGNORE_CASE)
+            .find(normalized) ?: return emptyList()
+        val recipientAndMessage = normalized.substring(prefix.range.last + 1).trim()
+        val possible = contacts.mapNotNull { contact ->
+            val contactName = contact.name.trim()
+            if (!recipientAndMessage.startsWith(contactName, ignoreCase = true) ||
+                recipientAndMessage.length <= contactName.length ||
+                (!recipientAndMessage[contactName.length].isWhitespace() &&
+                    recipientAndMessage[contactName.length] !in charArrayOf(',', ':', '-'))
+            ) return@mapNotNull null
+            val remainder = recipientAndMessage.substring(contactName.length).trim()
+                .trimStart(',', ':', '-', ' ')
+            if (remainder.isBlank()) null else MessageMatch(contact, remainder)
+        }
+        val longestNameLength = possible.maxOfOrNull { it.contact.name.length } ?: return emptyList()
+        return possible
+            .filter { it.contact.name.length == longestNameLength }
+            .distinctBy { normalizePhone(it.contact.number) }
+    }
+
+    private fun contactChoiceLabel(contact: ContactOption): String {
+        return "${contact.name} ···${normalizePhone(contact.number).takeLast(4)}"
+    }
+
+    private fun confirmMessage(contact: ContactOption) {
+        val messageText = pendingMessageText ?: run {
+            reportError(getString(R.string.error_message_missing))
+            cancelPendingMessage()
+            return
+        }
+        pendingMessage = PendingMessage(contact, messageText)
+        val prompt = getString(R.string.prompt_confirm_message, contact.name, messageText)
+        val speaker = textToSpeech
+        if (speaker == null || !ttsReady) {
+            failMessageReadback()
+            return
+        }
+        speaker.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) = Unit
+            override fun onDone(utteranceId: String?) {
+                mainHandler.post { beginConfirmationRecognition() }
+            }
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) {
+                mainHandler.post { failMessageReadback() }
+            }
+        })
+        if (speaker.speak(prompt, TextToSpeech.QUEUE_FLUSH, Bundle(), CONFIRMATION_PROMPT_ID) ==
+            TextToSpeech.ERROR
+        ) {
+            failMessageReadback()
+        } else {
+            updateNotification(getString(R.string.status_reading_message))
+            reportStatus(getString(R.string.status_reading_message), true)
+        }
+    }
+
+    private fun failMessageReadback() {
+        reportError(getString(R.string.error_telugu_voice))
+        cancelPendingMessage()
+        resumeWakeDetection()
+    }
+
+    private fun selectContact(index: Int) {
+        val selected = pendingContactMatches.getOrNull(index) ?: run {
+            reportError(getString(R.string.error_contact_selection))
+            cancelPendingMessage()
+            return
+        }
+        openPendingIntent = null
+        confirmMessage(selected)
+    }
+
+    private fun beginConfirmationRecognition() {
+        sendingConfirmation = true
+        beginSpeechRecognition(confirm = true)
+    }
+
+    private fun retryConfirmationInEnglishOrCancel(language: String, error: Int) {
+        if (Build.VERSION.SDK_INT < 34 && language == "te-IN") {
+            beginSpeechRecognition(confirm = true, confirmationLanguage = "en-IN")
+        } else {
+            reportError(getString(R.string.error_confirmation_speech, error))
+            cancelPendingMessage()
+            resumeWakeDetection()
+        }
+    }
+
+    private fun isSendConfirmation(phrase: String?): Boolean {
+        return phrase?.trim()?.trimEnd('.', ',', '!', '?', '।')?.lowercase(Locale.ROOT)?.let {
+            it == "yes" || it == "పంపు"
+        } == true
+    }
+
+    private fun handleSendConfirmation(phrase: String?) {
+        sendingConfirmation = false
+        val accepted = isSendConfirmation(phrase)
+        if (!accepted) {
+            reportStatus(getString(R.string.status_message_cancelled), true)
+            cancelPendingMessage()
+            resumeWakeDetection()
+            return
+        }
+        prepareWhatsAppSend()
+    }
+
+    private fun prepareWhatsAppSend() {
+        val message = pendingMessage ?: run {
+            reportError(getString(R.string.error_message_missing))
+            resumeWakeDetection()
+            return
+        }
+        if (!isAccessibilityServiceEnabled()) {
+            reportError(getString(R.string.error_enable_accessibility))
+            cancelPendingMessage()
+            resumeWakeDetection()
+            return
+        }
+        val phone = normalizePhone(message.contact.number)
+        if (phone.isBlank()) {
+            reportError(getString(R.string.error_phone_number))
+            cancelPendingMessage()
+            resumeWakeDetection()
+            return
+        }
+        val encoded = URLEncoder.encode(message.text, Charsets.UTF_8.name()).replace("+", "%20")
+        val uri = Uri.parse("https://wa.me/$phone?text=$encoded")
+        val whatsappIntent = Intent(Intent.ACTION_VIEW, uri).setPackage(WHATSAPP_PACKAGE)
+        if (whatsappIntent.resolveActivity(packageManager) == null) {
+            reportError(getString(R.string.error_whatsapp_unavailable))
+            cancelPendingMessage()
+            resumeWakeDetection()
+            return
+        }
+        val settings = getSharedPreferences(WhatsAppAccessibilityService.PREFS_NAME, MODE_PRIVATE)
+        settings.edit()
+            .putBoolean(WhatsAppAccessibilityService.KEY_PENDING, true)
+            .putBoolean(WhatsAppAccessibilityService.KEY_ARMED, false)
+            .putString(WhatsAppAccessibilityService.KEY_EXPECTED_TEXT, message.text)
+            .putLong(
+                WhatsAppAccessibilityService.KEY_EXPIRES_AT,
+                System.currentTimeMillis() + ACCESSIBILITY_SEND_TIMEOUT_MS
+            )
+            .apply()
+        openPendingIntent = PendingIntent.getActivity(
+            this,
+            uri.toString().hashCode(),
+            Intent(this, MainActivity::class.java)
+                .setAction(MainActivity.ACTION_OPEN_WHATSAPP)
+                .setData(uri)
+                .putExtra(MainActivity.EXTRA_MESSAGE_TEXT, message.text)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val status = getString(R.string.status_tap_whatsapp_to_send)
+        updateNotification(status)
+        reportStatus(status, true)
+        mainHandler.postDelayed({
+            if ((settings.getBoolean(WhatsAppAccessibilityService.KEY_PENDING, false) ||
+                    settings.getBoolean(WhatsAppAccessibilityService.KEY_ARMED, false)) &&
+                System.currentTimeMillis() >= settings.getLong(
+                    WhatsAppAccessibilityService.KEY_EXPIRES_AT,
+                    0L
+                )
+            ) {
+                clearArmedWhatsAppSend()
+                openPendingIntent = null
+                reportError(getString(R.string.error_send_timed_out))
+            }
+        }, ACCESSIBILITY_SEND_TIMEOUT_MS)
+        pendingMessage = null
+        pendingMessageText = null
+        pendingContactMatches = emptyList()
+        resumeWakeDetection()
+    }
+
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        val expected = ComponentName(this, WhatsAppAccessibilityService::class.java)
+        val enabledServices = Settings.Secure.getString(
+            contentResolver,
+            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+        ) ?: return false
+        val splitter = TextUtils.SimpleStringSplitter(':')
+        splitter.setString(enabledServices)
+        return splitter.any { ComponentName.unflattenFromString(it) == expected }
+    }
+
+    private fun normalizePhone(rawNumber: String): String {
+        val trimmed = rawNumber.trim()
+        val hasPlus = trimmed.startsWith("+")
+        val rawDigits = trimmed.filter(Char::isDigit)
+        val digits = if (rawDigits.startsWith("00")) rawDigits.drop(2) else rawDigits
+        if (digits.isBlank()) return ""
+        return when {
+            digits.startsWith("91") && digits.length == 12 -> digits
+            digits.length == 10 -> "91$digits"
+            digits.startsWith("0") && digits.length == 11 -> "91${digits.drop(1)}"
+            hasPlus -> digits
+            digits.length > 10 -> digits
+            else -> "91$digits"
+        }
+    }
+
+    private fun cancelPendingMessage() {
+        openPendingIntent = null
+        pendingMessage = null
+        pendingMessageText = null
+        pendingContactMatches = emptyList()
+        sendingConfirmation = false
+        clearArmedWhatsAppSend()
+    }
+
+    private fun clearArmedWhatsAppSend() {
+        getSharedPreferences(WhatsAppAccessibilityService.PREFS_NAME, MODE_PRIVATE)
+            .edit()
+            .remove(WhatsAppAccessibilityService.KEY_PENDING)
+            .remove(WhatsAppAccessibilityService.KEY_ARMED)
+            .remove(WhatsAppAccessibilityService.KEY_EXPECTED_TEXT)
+            .remove(WhatsAppAccessibilityService.KEY_EXPIRES_AT)
+            .apply()
+    }
+
     private fun resumeWakeDetection() {
         speechRecognizer?.destroy()
         speechRecognizer = null
@@ -312,6 +709,7 @@ class JarvisService : Service() {
     private fun stopListening(error: String? = null) {
         enabled = false
         recognizingCommand = false
+        cancelPendingMessage()
         speechRecognizer?.cancel()
         speechRecognizer?.destroy()
         speechRecognizer = null
@@ -382,6 +780,7 @@ class JarvisService : Service() {
         }
         speechRecognizer?.destroy()
         textToSpeech?.shutdown()
+        unregisterReceiver(sendResultReceiver)
         super.onDestroy()
     }
 
@@ -393,6 +792,14 @@ class JarvisService : Service() {
         const val EXTRA_STATUS = "status"
         const val EXTRA_ENABLED = "enabled"
         const val EXTRA_PACKAGE = "package"
+        const val ACTION_REVIEW_CONTACTS = "com.ravialapaka.jarvis.REVIEW_CONTACTS"
+        const val EXTRA_CONTACT_NAMES = "contact_names"
+        const val ACTION_SEND_RESULT = "com.ravialapaka.jarvis.SEND_RESULT"
+        const val EXTRA_SEND_SUCCEEDED = "send_succeeded"
+        const val EXTRA_CONTACT_INDEX = "contact_index"
+        const val ACTION_SELECT_CONTACT = "com.ravialapaka.jarvis.SELECT_CONTACT"
+        const val ACTION_CANCEL_MESSAGE = "com.ravialapaka.jarvis.CANCEL_MESSAGE"
+        const val WHATSAPP_PACKAGE = "com.whatsapp"
         private const val CHANNEL_ID = "jarvis_listening"
         private const val NOTIFICATION_ID = 17
         private const val STOP_REQUEST = 18
@@ -403,5 +810,12 @@ class JarvisService : Service() {
         private const val PROMPT_ID = "jarvis-prompt"
         private const val SPEECH_START_DELAY_MS = 500L
         private const val RESUME_DELAY_MS = 700L
+        private const val REVIEW_REQUEST = 19
+        private const val ACCESSIBILITY_SEND_TIMEOUT_MS = 120_000L
+        private const val CONFIRMATION_PROMPT_ID = "jarvis-message-confirmation"
     }
+
+    private data class ContactOption(val name: String, val number: String)
+    private data class MessageMatch(val contact: ContactOption, val text: String)
+    private data class PendingMessage(val contact: ContactOption, val text: String)
 }

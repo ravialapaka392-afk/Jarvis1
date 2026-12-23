@@ -7,13 +7,16 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.app.AlertDialog
 
 class MainActivity : android.app.Activity() {
     private lateinit var toggleButton: Button
@@ -34,6 +37,7 @@ class MainActivity : android.app.Activity() {
                 JarvisService.ACTION_OPEN_APP -> {
                     intent.getStringExtra(JarvisService.EXTRA_PACKAGE)?.let(::openApp)
                 }
+                JarvisService.ACTION_REVIEW_CONTACTS -> showContactChoices(intent)
             }
         }
     }
@@ -50,6 +54,7 @@ class MainActivity : android.app.Activity() {
         val filter = IntentFilter().apply {
             addAction(JarvisService.ACTION_STATUS)
             addAction(JarvisService.ACTION_OPEN_APP)
+            addAction(JarvisService.ACTION_REVIEW_CONTACTS)
         }
         if (Build.VERSION.SDK_INT >= 33) {
             registerReceiver(serviceReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -100,11 +105,32 @@ class MainActivity : android.app.Activity() {
         root.addView(title)
         root.addView(statusText)
         root.addView(toggleButton)
+        val helpText = TextView(this).apply {
+            text = getString(R.string.whatsapp_permissions_help)
+            textSize = 13f
+            maxLines = 4
+            setPadding(0, 24, 0, 12)
+        }
+        val accessibilityButton = Button(this).apply {
+            text = getString(R.string.button_accessibility)
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                } catch (_: ActivityNotFoundException) {
+                    statusText.text = getString(R.string.error_accessibility_settings)
+                }
+            }
+        }
+        root.addView(helpText)
+        root.addView(accessibilityButton)
         setContentView(root)
     }
 
     private fun requestPermissionsAndStart() {
-        val required = mutableListOf(Manifest.permission.RECORD_AUDIO)
+        val required = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.READ_CONTACTS
+        )
         if (Build.VERSION.SDK_INT >= 33) required += Manifest.permission.POST_NOTIFICATIONS
         val missing = required.filter {
             checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
@@ -125,8 +151,19 @@ class MainActivity : android.app.Activity() {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         if (requestCode != REQUEST_PERMISSIONS || !requestStartAfterPermission) return
         requestStartAfterPermission = false
-        if (grantResults.isNotEmpty() && grantResults.all { it == PackageManager.PERMISSION_GRANTED }) {
+        val microphoneGranted =
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val notificationsGranted = Build.VERSION.SDK_INT < 33 ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        if (microphoneGranted && notificationsGranted
+        ) {
             startListening()
+            if (checkSelfPermission(Manifest.permission.READ_CONTACTS) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                statusText.text = getString(R.string.error_contacts_permission)
+            }
         } else {
             statusText.text = getString(R.string.error_permissions)
             Toast.makeText(this, R.string.error_permissions, Toast.LENGTH_LONG).show()
@@ -160,9 +197,81 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun handlePendingLaunch(source: Intent?) {
+        if (source?.action == ACTION_OPEN_WHATSAPP) {
+            openConfirmedWhatsApp(source)
+            source.action = null
+            source.data = null
+            source.removeExtra(EXTRA_MESSAGE_TEXT)
+        }
+        if (source?.action == JarvisService.ACTION_REVIEW_CONTACTS) {
+            showContactChoices(source)
+            source.action = null
+            source.removeExtra(JarvisService.EXTRA_CONTACT_NAMES)
+        }
         val packageName = source?.getStringExtra(JarvisService.EXTRA_PACKAGE) ?: return
         source.removeExtra(JarvisService.EXTRA_PACKAGE)
         openApp(packageName)
+    }
+
+    private fun openConfirmedWhatsApp(source: Intent) {
+        val uri = source.data ?: return
+        val message = source.getStringExtra(EXTRA_MESSAGE_TEXT) ?: return
+        val settings = getSharedPreferences(WhatsAppAccessibilityService.PREFS_NAME, MODE_PRIVATE)
+        if (!settings.getBoolean(WhatsAppAccessibilityService.KEY_PENDING, false) ||
+            System.currentTimeMillis() > settings.getLong(
+                WhatsAppAccessibilityService.KEY_EXPIRES_AT,
+                0L
+            )
+        ) {
+            clearWhatsAppSendState()
+            statusText.text = getString(R.string.error_send_timed_out)
+            return
+        }
+        settings.edit()
+            .putBoolean(WhatsAppAccessibilityService.KEY_PENDING, false)
+            .putBoolean(WhatsAppAccessibilityService.KEY_ARMED, true)
+            .putString(WhatsAppAccessibilityService.KEY_EXPECTED_TEXT, message)
+            .apply()
+        val whatsappIntent = Intent(Intent.ACTION_VIEW, uri).setPackage(JarvisService.WHATSAPP_PACKAGE)
+        try {
+            startActivity(whatsappIntent)
+        } catch (_: ActivityNotFoundException) {
+            clearWhatsAppSendState()
+            statusText.text = getString(R.string.error_whatsapp_unavailable)
+        } catch (_: SecurityException) {
+            clearWhatsAppSendState()
+            statusText.text = getString(R.string.error_open_app)
+        }
+    }
+
+    private fun clearWhatsAppSendState() {
+        getSharedPreferences(WhatsAppAccessibilityService.PREFS_NAME, MODE_PRIVATE).edit()
+            .remove(WhatsAppAccessibilityService.KEY_PENDING)
+            .remove(WhatsAppAccessibilityService.KEY_ARMED)
+            .remove(WhatsAppAccessibilityService.KEY_EXPECTED_TEXT)
+            .remove(WhatsAppAccessibilityService.KEY_EXPIRES_AT)
+            .apply()
+    }
+
+    private fun showContactChoices(intent: Intent) {
+        val names = intent.getStringArrayListExtra(JarvisService.EXTRA_CONTACT_NAMES) ?: return
+        if (names.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle(R.string.title_choose_contact)
+            .setItems(names.toTypedArray()) { _, which ->
+                startService(
+                    Intent(this, JarvisService::class.java)
+                        .setAction(JarvisService.ACTION_SELECT_CONTACT)
+                        .putExtra(JarvisService.EXTRA_CONTACT_INDEX, which)
+                )
+            }
+            .setOnCancelListener {
+                startService(
+                    Intent(this, JarvisService::class.java)
+                        .setAction(JarvisService.ACTION_CANCEL_MESSAGE)
+                )
+            }
+            .show()
     }
 
     private fun openApp(packageName: String) {
@@ -182,6 +291,8 @@ class MainActivity : android.app.Activity() {
     }
 
     companion object {
+        const val ACTION_OPEN_WHATSAPP = "com.ravialapaka.jarvis.OPEN_WHATSAPP"
+        const val EXTRA_MESSAGE_TEXT = "message_text"
         private const val REQUEST_PERMISSIONS = 100
         private const val PREF_ENABLED = "enabled"
     }
