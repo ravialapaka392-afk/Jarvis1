@@ -35,6 +35,8 @@ dependencies {
     testRuntimeOnly("com.microsoft.onnxruntime:onnxruntime:1.20.0")
 }
 
-configurations.named("testRuntimeClasspath") {
-    exclude(group = "com.microsoft.onnxruntime", module = "onnxruntime-android")
+configurations.configureEach {
+    if (name.contains("test", ignoreCase = true) && name.endsWith("RuntimeClasspath")) {
+        exclude(group = "com.microsoft.onnxruntime", module = "onnxruntime-android")
+    }
 }
