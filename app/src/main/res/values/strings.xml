@@ -1,0 +1,27 @@
+<resources>
+    <string name="app_name">Jarvis</string>
+    <string name="button_on">Turn ON</string>
+    <string name="button_off">Turn OFF</string>
+    <string name="status_ready">Tap ON and allow microphone and notification permissions.</string>
+    <string name="status_starting">Starting wake-word listener…</string>
+    <string name="status_stopped">Jarvis is OFF.</string>
+    <string name="status_listening_wake">Listening for “Hey Jarvis”.</string>
+    <string name="status_wake_detected">Wake word heard. Speaking Telugu prompt…</string>
+    <string name="status_listening_command">Listening for your app name in Telugu or English…</string>
+    <string name="status_opening">Opening %1$s.</string>
+    <string name="status_tap_to_open">Tap notification to open %1$s.</string>
+    <string name="error_permissions">Microphone and notification permissions are needed to keep Jarvis available.</string>
+    <string name="error_microphone">Microphone permission is missing. Turn Jarvis ON again and allow it.</string>
+    <string name="error_telugu_voice">Telugu text-to-speech is not available. Install a Telugu voice in your phone’s text-to-speech settings.</string>
+    <string name="error_recognition_unavailable">Speech recognition is unavailable. Enable a speech recognition service on this phone.</string>
+    <string name="error_speech">Speech recognition failed (error %1$d). Listening for Hey Jarvis again.</string>
+    <string name="error_no_speech">No speech was recognized. Listening for Hey Jarvis again.</string>
+    <string name="error_start_recognition">Could not start speech recognition: %1$s</string>
+    <string name="error_command">Say “open app name” or “app name ఓపెన్ చెయ్”. Heard: %1$s</string>
+    <string name="error_app_not_found">Could not find an installed app named “%1$s”.</string>
+    <string name="error_app_unavailable">That app is no longer available.</string>
+    <string name="error_open_app">Android did not allow Jarvis to open that app. Tap the Jarvis notification to open it.</string>
+    <string name="error_audio_record">Could not initialize the microphone audio recorder.</string>
+    <string name="error_model">Wake-word model failed: %1$s</string>
+    <string name="notification_channel">Jarvis voice listener</string>
+</resources>
