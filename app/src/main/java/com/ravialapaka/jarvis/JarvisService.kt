@@ -37,6 +37,7 @@ import android.widget.TextView
 import android.graphics.drawable.GradientDrawable
 import java.util.Locale
 import java.net.URLEncoder
+import kotlin.math.sqrt
 
 class JarvisService : Service() {
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -55,6 +56,8 @@ class JarvisService : Service() {
     @Volatile private var currentStatus = ""
     @Volatile private var micState = ""
     @Volatile private var wakeScore = -1f
+    @Volatile private var highestWakeScore = -1f
+    @Volatile private var micVolumePercent = 0f
     @Volatile private var lastError = ""
     private var lastScoreReportAt = 0L
     private var overlayView: View? = null
@@ -135,6 +138,8 @@ class JarvisService : Service() {
             enabled = true
             lastError = ""
             wakeScore = -1f
+            highestWakeScore = -1f
+            micVolumePercent = 0f
             micState = getString(R.string.mic_starting)
             getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
                 .putBoolean(PREF_ENABLED, true)
@@ -205,7 +210,9 @@ class JarvisService : Service() {
                 if (count < 0) throw IllegalStateException(getString(R.string.error_audio_record))
                 filled += count
                 if (filled == FRAME_SIZE) {
+                    micVolumePercent = rmsPercent(frame)
                     val score = wakeDetector.score(frame)
+                    highestWakeScore = maxOf(highestWakeScore, score)
                     val now = System.currentTimeMillis()
                     if (now - lastScoreReportAt >= SCORE_REPORT_INTERVAL_MS) {
                         lastScoreReportAt = now
@@ -817,9 +824,19 @@ class JarvisService : Service() {
                 .putExtra(EXTRA_STATUS, currentStatus)
                 .putExtra(EXTRA_ENABLED, isEnabled)
                 .putExtra(EXTRA_MIC_STATE, micState)
+                .putExtra(EXTRA_MIC_VOLUME_PERCENT, micVolumePercent)
                 .putExtra(EXTRA_WAKE_SCORE, wakeScore)
+                .putExtra(EXTRA_HIGHEST_WAKE_SCORE, highestWakeScore)
                 .putExtra(EXTRA_ERROR, lastError)
         )
+    }
+
+    private fun rmsPercent(samples: ShortArray): Float {
+        val meanSquare = samples.sumOf { sample ->
+            val normalized = sample / 32768.0
+            normalized * normalized
+        } / samples.size
+        return (sqrt(meanSquare) * 100.0).toFloat()
     }
 
     private fun showListeningOverlay(status: String) {
@@ -897,7 +914,10 @@ class JarvisService : Service() {
             R.string.overlay_details,
             currentStatus,
             micState.ifBlank { getString(R.string.mic_starting) },
+            "%.1f%%".format(Locale.ROOT, micVolumePercent),
             if (wakeScore >= 0f) "%.3f".format(Locale.ROOT, wakeScore)
+            else getString(R.string.score_not_available),
+            if (highestWakeScore >= 0f) "%.3f".format(Locale.ROOT, highestWakeScore)
             else getString(R.string.score_not_available),
             lastError.ifBlank { getString(R.string.error_none) }
         )
@@ -973,7 +993,9 @@ class JarvisService : Service() {
         const val EXTRA_STATUS = "status"
         const val EXTRA_ENABLED = "enabled"
         const val EXTRA_MIC_STATE = "mic_state"
+        const val EXTRA_MIC_VOLUME_PERCENT = "mic_volume_percent"
         const val EXTRA_WAKE_SCORE = "wake_score"
+        const val EXTRA_HIGHEST_WAKE_SCORE = "highest_wake_score"
         const val EXTRA_ERROR = "error"
         const val ACTION_STATUS_REQUEST = "com.ravialapaka.jarvis.STATUS_REQUEST"
         const val EXTRA_PACKAGE = "package"

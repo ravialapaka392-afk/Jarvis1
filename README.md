@@ -56,6 +56,11 @@ The **Build debug APK** GitHub Actions workflow runs for pushes to `main`, pull
 requests, and manual dispatches. Download the `Jarvis-debug-apk` artifact from
 the completed workflow run.
 
+The workflow also compares the Kotlin ONNX pipeline against openWakeWord 0.5.1
+using a 16 kHz mono “Hey Jarvis” test WAV before building the APK.
+While listening, the app screen and optional overlay show RMS mic volume, the
+latest wake-word score, and the highest score observed since listening started.
+
 ## Models
 
 The required openWakeWord v0.5.1 ONNX assets are bundled in

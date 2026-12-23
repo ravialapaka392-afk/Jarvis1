@@ -12,7 +12,9 @@
     <string name="mic_speech_recognition">Speech recognition listening</string>
     <string name="mic_stopped">Microphone stopped</string>
     <string name="live_mic_state">Mic: %1$s</string>
+    <string name="live_mic_volume">Mic volume (RMS): %1$s</string>
     <string name="live_wake_score">Wake-word score: %1$s</string>
+    <string name="live_highest_wake_score">Highest wake-word score: %1$s</string>
     <string name="live_error">Error: %1$s</string>
     <string name="score_not_available">Waiting for first score</string>
     <string name="error_none">None</string>
@@ -46,7 +48,7 @@
     <string name="button_battery_granted">Battery permission granted</string>
     <string name="button_dismiss_overlay">Dismiss</string>
     <string name="overlay_title">Jarvis is listening</string>
-    <string name="overlay_details">%1$s\nMic: %2$s\nWake-word score: %3$s\nError: %4$s</string>
+    <string name="overlay_details">%1$s\nMic: %2$s (%3$s RMS)\nWake-word score: %4$s\nHighest wake-word score: %5$s\nError: %6$s</string>
     <string name="whatsapp_permissions_help">WhatsApp: allow Contacts. For sending, tap below and enable “Jarvis WhatsApp Send” in Settings → Accessibility → Installed apps.</string>
     <string name="accessibility_service_name">Jarvis WhatsApp Send</string>
     <string name="accessibility_service_description">After you confirm a WhatsApp message by voice and tap the Jarvis notification, send the exact confirmed text.</string>

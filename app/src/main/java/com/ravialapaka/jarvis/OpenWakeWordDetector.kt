@@ -8,7 +8,21 @@ import java.io.FileOutputStream
 import java.nio.FloatBuffer
 import java.util.ArrayDeque
 
-internal class OpenWakeWordDetector(private val service: JarvisService) : AutoCloseable {
+internal class OpenWakeWordDetector private constructor(
+    private val resolveModelFile: (String) -> File
+) : AutoCloseable {
+    internal constructor(modelsDirectory: File) : this({ name -> File(modelsDirectory, name) })
+
+    constructor(service: JarvisService) : this({ name ->
+        val destination = File(service.filesDir, name)
+        if (!destination.exists() || destination.length() == 0L) {
+            service.assets.open("models/$name").use { input ->
+                FileOutputStream(destination).use(input::copyTo)
+            }
+        }
+        destination
+    })
+
     private val environment = OrtEnvironment.getEnvironment()
     private val melSession: OrtSession
     private val embeddingSession: OrtSession
@@ -18,14 +32,18 @@ internal class OpenWakeWordDetector(private val service: JarvisService) : AutoCl
     private val pcmWindow = ArrayDeque<Short>()
 
     init {
-        melSession = environment.createSession(modelFile("melspectrogram.onnx").absolutePath)
-        embeddingSession = environment.createSession(modelFile("embedding_model.onnx").absolutePath)
-        wakeSession = environment.createSession(modelFile("hey_jarvis_v0.1.onnx").absolutePath)
+        melSession = environment.createSession(resolveModelFile("melspectrogram.onnx").absolutePath)
+        embeddingSession =
+            environment.createSession(resolveModelFile("embedding_model.onnx").absolutePath)
+        wakeSession = environment.createSession(resolveModelFile("hey_jarvis_v0.1.onnx").absolutePath)
         repeat(76) { melRows.addLast(FloatArray(32) { 1f }) }
         repeat(16) { embeddingRows.addLast(FloatArray(96)) }
     }
 
     fun score(samples: ShortArray): Float {
+        require(samples.size == AUDIO_CHUNK_SIZE) {
+            "openWakeWord requires $AUDIO_CHUNK_SIZE samples per audio chunk"
+        }
         samples.forEach { sample ->
             if (pcmWindow.size == PCM_WINDOW_SIZE) pcmWindow.removeFirst()
             pcmWindow.addLast(sample)
@@ -95,16 +113,6 @@ internal class OpenWakeWordDetector(private val service: JarvisService) : AutoCl
         return score
     }
 
-    private fun modelFile(name: String): File {
-        val destination = File(service.filesDir, name)
-        if (!destination.exists() || destination.length() == 0L) {
-            service.assets.open("models/$name").use { input ->
-                FileOutputStream(destination).use(input::copyTo)
-            }
-        }
-        return destination
-    }
-
     override fun close() {
         wakeSession.close()
         embeddingSession.close()
@@ -112,7 +120,9 @@ internal class OpenWakeWordDetector(private val service: JarvisService) : AutoCl
     }
 
     companion object {
-        private const val PCM_WINDOW_SIZE = 1760
+        private const val AUDIO_CHUNK_SIZE = 1280
+        private const val MEL_CONTEXT_SIZE = 480
+        private const val PCM_WINDOW_SIZE = AUDIO_CHUNK_SIZE + MEL_CONTEXT_SIZE
         private const val MEL_BINS = 32
         private const val MEL_WINDOW = 76
         private const val EMBEDDING_SIZE = 96

@@ -24,7 +24,9 @@ class MainActivity : android.app.Activity() {
     private lateinit var toggleButton: Button
     private lateinit var statusText: TextView
     private lateinit var micStateText: TextView
+    private lateinit var micVolumeText: TextView
     private lateinit var wakeScoreText: TextView
+    private lateinit var highestWakeScoreText: TextView
     private lateinit var errorText: TextView
     private lateinit var overlayPermissionButton: Button
     private lateinit var batteryPermissionButton: Button
@@ -42,10 +44,24 @@ class MainActivity : android.app.Activity() {
                         intent.getStringExtra(JarvisService.EXTRA_MIC_STATE)
                             ?: getString(R.string.mic_unknown)
                     )
+                    micVolumeText.text = getString(
+                        R.string.live_mic_volume,
+                        "%.1f%%".format(
+                            java.util.Locale.ROOT,
+                            intent.getFloatExtra(JarvisService.EXTRA_MIC_VOLUME_PERCENT, 0f)
+                        )
+                    )
                     val score = intent.getFloatExtra(JarvisService.EXTRA_WAKE_SCORE, -1f)
                     wakeScoreText.text = getString(
                         R.string.live_wake_score,
                         if (score >= 0f) "%.3f".format(java.util.Locale.ROOT, score)
+                        else getString(R.string.score_not_available)
+                    )
+                    val highestScore =
+                        intent.getFloatExtra(JarvisService.EXTRA_HIGHEST_WAKE_SCORE, -1f)
+                    highestWakeScoreText.text = getString(
+                        R.string.live_highest_wake_score,
+                        if (highestScore >= 0f) "%.3f".format(java.util.Locale.ROOT, highestScore)
                         else getString(R.string.score_not_available)
                     )
                     errorText.text = getString(
@@ -125,8 +141,19 @@ class MainActivity : android.app.Activity() {
             text = getString(R.string.live_mic_state, getString(R.string.mic_unknown))
             textSize = 16f
         }
+        micVolumeText = TextView(this).apply {
+            text = getString(R.string.live_mic_volume, "0.0%")
+            textSize = 16f
+        }
         wakeScoreText = TextView(this).apply {
             text = getString(R.string.live_wake_score, getString(R.string.score_not_available))
+            textSize = 16f
+        }
+        highestWakeScoreText = TextView(this).apply {
+            text = getString(
+                R.string.live_highest_wake_score,
+                getString(R.string.score_not_available)
+            )
             textSize = 16f
         }
         errorText = TextView(this).apply {
@@ -146,7 +173,9 @@ class MainActivity : android.app.Activity() {
         content.addView(title)
         content.addView(statusText)
         content.addView(micStateText)
+        content.addView(micVolumeText)
         content.addView(wakeScoreText)
+        content.addView(highestWakeScoreText)
         content.addView(errorText)
         content.addView(toggleButton)
         val helpText = TextView(this).apply {

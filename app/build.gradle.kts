@@ -30,4 +30,11 @@ android {
 
 dependencies {
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+
+    testImplementation("junit:junit:4.13.2")
+    testRuntimeOnly("com.microsoft.onnxruntime:onnxruntime:1.20.0")
+}
+
+configurations.named("testRuntimeClasspath") {
+    exclude(group = "com.microsoft.onnxruntime", module = "onnxruntime-android")
 }
