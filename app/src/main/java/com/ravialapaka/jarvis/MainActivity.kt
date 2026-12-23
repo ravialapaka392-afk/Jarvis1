@@ -10,10 +10,12 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import android.app.AlertDialog
@@ -21,6 +23,11 @@ import android.app.AlertDialog
 class MainActivity : android.app.Activity() {
     private lateinit var toggleButton: Button
     private lateinit var statusText: TextView
+    private lateinit var micStateText: TextView
+    private lateinit var wakeScoreText: TextView
+    private lateinit var errorText: TextView
+    private lateinit var overlayPermissionButton: Button
+    private lateinit var batteryPermissionButton: Button
     private var isOn = false
     private var requestStartAfterPermission = false
 
@@ -30,6 +37,23 @@ class MainActivity : android.app.Activity() {
                 JarvisService.ACTION_STATUS -> {
                     statusText.text = intent.getStringExtra(JarvisService.EXTRA_STATUS)
                         ?: getString(R.string.status_ready)
+                    micStateText.text = getString(
+                        R.string.live_mic_state,
+                        intent.getStringExtra(JarvisService.EXTRA_MIC_STATE)
+                            ?: getString(R.string.mic_unknown)
+                    )
+                    val score = intent.getFloatExtra(JarvisService.EXTRA_WAKE_SCORE, -1f)
+                    wakeScoreText.text = getString(
+                        R.string.live_wake_score,
+                        if (score >= 0f) "%.3f".format(java.util.Locale.ROOT, score)
+                        else getString(R.string.score_not_available)
+                    )
+                    errorText.text = getString(
+                        R.string.live_error,
+                        intent.getStringExtra(JarvisService.EXTRA_ERROR)
+                            ?.takeIf(String::isNotBlank)
+                            ?: getString(R.string.error_none)
+                    )
                     if (intent.hasExtra(JarvisService.EXTRA_ENABLED)) {
                         setEnabled(intent.getBooleanExtra(JarvisService.EXTRA_ENABLED, false))
                     }
@@ -63,6 +87,10 @@ class MainActivity : android.app.Activity() {
             registerReceiver(serviceReceiver, filter)
         }
         handlePendingLaunch(intent)
+        startService(
+            Intent(this, JarvisService::class.java).setAction(JarvisService.ACTION_STATUS_REQUEST)
+        )
+        updatePermissionButtons()
     }
 
     override fun onPause() {
@@ -77,7 +105,7 @@ class MainActivity : android.app.Activity() {
     }
 
     private fun buildScreen() {
-        val root = LinearLayout(this).apply {
+        val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(32, 32, 32, 32)
@@ -93,6 +121,19 @@ class MainActivity : android.app.Activity() {
             gravity = Gravity.CENTER
             setPadding(0, 24, 0, 24)
         }
+        micStateText = TextView(this).apply {
+            text = getString(R.string.live_mic_state, getString(R.string.mic_unknown))
+            textSize = 16f
+        }
+        wakeScoreText = TextView(this).apply {
+            text = getString(R.string.live_wake_score, getString(R.string.score_not_available))
+            textSize = 16f
+        }
+        errorText = TextView(this).apply {
+            text = getString(R.string.live_error, getString(R.string.error_none))
+            textSize = 14f
+            setPadding(0, 8, 0, 16)
+        }
         toggleButton = Button(this).apply {
             setOnClickListener {
                 if (isOn) {
@@ -102,9 +143,12 @@ class MainActivity : android.app.Activity() {
                 }
             }
         }
-        root.addView(title)
-        root.addView(statusText)
-        root.addView(toggleButton)
+        content.addView(title)
+        content.addView(statusText)
+        content.addView(micStateText)
+        content.addView(wakeScoreText)
+        content.addView(errorText)
+        content.addView(toggleButton)
         val helpText = TextView(this).apply {
             text = getString(R.string.whatsapp_permissions_help)
             textSize = 13f
@@ -121,9 +165,54 @@ class MainActivity : android.app.Activity() {
                 }
             }
         }
-        root.addView(helpText)
-        root.addView(accessibilityButton)
-        setContentView(root)
+        content.addView(helpText)
+        content.addView(accessibilityButton)
+        overlayPermissionButton = Button(this).apply {
+            setOnClickListener {
+                try {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                } catch (_: ActivityNotFoundException) {
+                    statusText.text = getString(R.string.error_overlay_settings)
+                }
+            }
+        }
+        content.addView(overlayPermissionButton)
+        batteryPermissionButton = Button(this).apply {
+            setOnClickListener {
+                try {
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                } catch (_: ActivityNotFoundException) {
+                    statusText.text = getString(R.string.error_battery_settings)
+                }
+            }
+        }
+        content.addView(batteryPermissionButton)
+        setContentView(ScrollView(this).apply { addView(content) })
+    }
+
+    private fun updatePermissionButtons() {
+        if (!::overlayPermissionButton.isInitialized) return
+        val overlayAllowed = Settings.canDrawOverlays(this)
+        overlayPermissionButton.text = getString(
+            if (overlayAllowed) R.string.button_overlay_granted
+            else R.string.button_overlay_permission
+        )
+        val powerManager = getSystemService(POWER_SERVICE) as PowerManager
+        val batteryExempt = powerManager.isIgnoringBatteryOptimizations(packageName)
+        batteryPermissionButton.text = getString(
+            if (batteryExempt) R.string.button_battery_granted
+            else R.string.button_battery_permission
+        )
     }
 
     private fun requestPermissionsAndStart() {

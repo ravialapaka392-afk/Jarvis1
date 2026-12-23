@@ -8,8 +8,16 @@ for an app name in Telugu or English, and opens a matching installed app.
 
 Open this repository in Android Studio and run the `app` configuration, or
 install `app/build/outputs/apk/debug/app-debug.apk`. Tap **Turn ON** and grant
-microphone and notification permissions. Jarvis runs as a microphone foreground
-service and keeps an ongoing notification with a **Turn OFF** action.
+microphone and notification permissions. Jarvis runs as a restartable
+microphone foreground service and keeps an ongoing notification with a
+**Turn OFF** action, including after the app is swiped from recents. The app
+screen shows microphone state, the latest wake-word score, and the latest error.
+
+Grant **Overlay permission** in Jarvis to display its listening panel over the
+current app after “Hey Jarvis” is heard. The **Battery permission** button opens
+Android’s battery-optimization exemption prompt; allow it if the phone’s power
+management otherwise stops background listening. Android and device vendors
+may still restrict microphone foreground services or battery usage.
 
 Speech recognition uses the Android speech-recognition service on the device.
 Android 14 and newer are asked to detect Telugu and English automatically; older

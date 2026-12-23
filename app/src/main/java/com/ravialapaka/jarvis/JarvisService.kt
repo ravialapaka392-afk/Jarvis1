@@ -5,6 +5,8 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.graphics.Color
+import android.graphics.PixelFormat
 import android.content.ComponentName
 import android.content.ContentResolver
 import android.content.Intent
@@ -26,6 +28,13 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import android.text.TextUtils
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.graphics.drawable.GradientDrawable
 import java.util.Locale
 import java.net.URLEncoder
 
@@ -43,6 +52,13 @@ class JarvisService : Service() {
     private var pendingMessage: PendingMessage? = null
     private var pendingMessageText: String? = null
     private var sendingConfirmation = false
+    @Volatile private var currentStatus = ""
+    @Volatile private var micState = ""
+    @Volatile private var wakeScore = -1f
+    @Volatile private var lastError = ""
+    private var lastScoreReportAt = 0L
+    private var overlayView: View? = null
+    private var overlayDetails: TextView? = null
     private val sendResultReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: android.content.Context, intent: Intent) {
             if (intent.action != ACTION_SEND_RESULT) return
@@ -87,9 +103,25 @@ class JarvisService : Service() {
                 cancelPendingMessage()
                 resumeWakeDetection()
             }
+            ACTION_STATUS_REQUEST -> {
+                if (enabled) {
+                    broadcastStatus()
+                } else if (getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                        .getBoolean(PREF_ENABLED, false)
+                ) {
+                    startListening()
+                } else {
+                    lastError = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+                        .getString(PREF_LAST_ERROR, "")
+                        .orEmpty()
+                    micState = getString(R.string.mic_stopped)
+                    reportStatus(getString(R.string.status_stopped), false)
+                    stopSelf(startId)
+                }
+            }
             else -> startListening()
         }
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -101,6 +133,13 @@ class JarvisService : Service() {
         }
         if (!enabled) {
             enabled = true
+            lastError = ""
+            wakeScore = -1f
+            micState = getString(R.string.mic_starting)
+            getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+                .putBoolean(PREF_ENABLED, true)
+                .putString(PREF_LAST_ERROR, "")
+                .apply()
             openPendingIntent = null
             startForeground(NOTIFICATION_ID, buildNotification(getString(R.string.status_starting)))
         }
@@ -117,12 +156,11 @@ class JarvisService : Service() {
             } catch (error: Exception) {
                 if (enabled && !recognizingCommand) {
                     mainHandler.post {
-                        stopListening(
-                            getString(
-                                R.string.error_model,
-                                error.localizedMessage ?: error.javaClass.simpleName
-                            )
+                        val message = getString(
+                            R.string.error_model,
+                            error.localizedMessage ?: error.javaClass.simpleName
                         )
+                        stopListening(message)
                     }
                 }
             }
@@ -153,6 +191,13 @@ class JarvisService : Service() {
             val wakeDetector = OpenWakeWordDetector(this)
             detector = wakeDetector
             recorder.startRecording()
+            mainHandler.post {
+                if (enabled && !recognizingCommand) {
+                    micState = getString(R.string.mic_listening)
+                    reportStatus(getString(R.string.status_listening_wake), true)
+                    updateNotification(getString(R.string.status_listening_wake))
+                }
+            }
             val frame = ShortArray(FRAME_SIZE)
             var filled = 0
             while (enabled && !recognizingCommand) {
@@ -160,8 +205,19 @@ class JarvisService : Service() {
                 if (count < 0) throw IllegalStateException(getString(R.string.error_audio_record))
                 filled += count
                 if (filled == FRAME_SIZE) {
-                    if (wakeDetector.score(frame) >= WAKE_THRESHOLD) {
+                    val score = wakeDetector.score(frame)
+                    val now = System.currentTimeMillis()
+                    if (now - lastScoreReportAt >= SCORE_REPORT_INTERVAL_MS) {
+                        lastScoreReportAt = now
+                        mainHandler.post {
+                            wakeScore = score
+                            broadcastStatus()
+                            refreshOverlay()
+                        }
+                    }
+                    if (score >= WAKE_THRESHOLD) {
                         recognizingCommand = true
+                        wakeScore = score
                         mainHandler.post { onWakeWord() }
                         break
                     }
@@ -178,6 +234,12 @@ class JarvisService : Service() {
 
     private fun onWakeWord() {
         if (!enabled || !recognizingCommand) return
+        lastError = ""
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(PREF_LAST_ERROR, "")
+            .apply()
+        micState = getString(R.string.mic_starting_speech_recognition)
+        showListeningOverlay(getString(R.string.status_wake_detected))
         updateNotification(getString(R.string.status_wake_detected))
         reportStatus(getString(R.string.status_wake_detected), true)
         sayPrompt()
@@ -228,8 +290,10 @@ class JarvisService : Service() {
             override fun onReadyForSpeech(params: Bundle?) {
                 val status = if (confirm) getString(R.string.status_listening_confirmation)
                 else getString(R.string.status_listening_command)
+                micState = getString(R.string.mic_speech_recognition)
                 reportStatus(status, true)
                 updateNotification(status)
+                updateListeningOverlay(status)
             }
             override fun onBeginningOfSpeech() = Unit
             override fun onRmsChanged(rmsdB: Float) = Unit
@@ -335,6 +399,7 @@ class JarvisService : Service() {
                 .putExtra(EXTRA_PACKAGE, target.first)
         )
         reportStatus(getString(R.string.status_opening, target.second), true)
+        hideListeningOverlay()
         resumeWakeDetection()
     }
 
@@ -695,9 +760,11 @@ class JarvisService : Service() {
         speechRecognizer?.destroy()
         speechRecognizer = null
         recognizingCommand = false
+        hideListeningOverlay()
         if (enabled) {
             mainHandler.postDelayed({
                 if (enabled && !recognizingCommand) {
+                    micState = getString(R.string.mic_starting)
                     updateNotification(getString(R.string.status_listening_wake))
                     reportStatus(getString(R.string.status_listening_wake), true)
                     startDetector()
@@ -709,6 +776,12 @@ class JarvisService : Service() {
     private fun stopListening(error: String? = null) {
         enabled = false
         recognizingCommand = false
+        micState = getString(R.string.mic_stopped)
+        if (error != null) lastError = error
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putBoolean(PREF_ENABLED, false)
+            .putString(PREF_LAST_ERROR, lastError)
+            .apply()
         cancelPendingMessage()
         speechRecognizer?.cancel()
         speechRecognizer?.destroy()
@@ -717,24 +790,131 @@ class JarvisService : Service() {
         audioRecord?.let {
             if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) it.stop()
         }
+        hideListeningOverlay()
         reportStatus(error ?: getString(R.string.status_stopped), false)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     private fun reportError(message: String) {
+        lastError = message
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
+            .putString(PREF_LAST_ERROR, message)
+            .apply()
         reportStatus(message, enabled)
         updateNotification(message)
     }
 
     private fun reportStatus(message: String, isEnabled: Boolean) {
+        currentStatus = message
+        broadcastStatus(isEnabled)
+    }
+
+    private fun broadcastStatus(isEnabled: Boolean = enabled) {
         sendBroadcast(
             Intent(ACTION_STATUS)
                 .setPackage(packageName)
-                .putExtra(EXTRA_STATUS, message)
+                .putExtra(EXTRA_STATUS, currentStatus)
                 .putExtra(EXTRA_ENABLED, isEnabled)
+                .putExtra(EXTRA_MIC_STATE, micState)
+                .putExtra(EXTRA_WAKE_SCORE, wakeScore)
+                .putExtra(EXTRA_ERROR, lastError)
         )
     }
+
+    private fun showListeningOverlay(status: String) {
+        if (!Settings.canDrawOverlays(this)) {
+            lastError = getString(R.string.error_overlay_permission)
+            broadcastStatus()
+            return
+        }
+        if (overlayView != null) {
+            updateListeningOverlay(status)
+            return
+        }
+
+        val windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(32, 38, 48))
+                cornerRadius = dp(16).toFloat()
+            }
+        }
+        overlayDetails = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 16f
+            setPadding(0, 0, 0, dp(8))
+        }
+        container.addView(
+            TextView(this).apply {
+                text = getString(R.string.overlay_title)
+                setTextColor(Color.WHITE)
+                textSize = 20f
+                setPadding(0, 0, 0, dp(8))
+            }
+        )
+        container.addView(overlayDetails)
+        container.addView(Button(this).apply {
+            text = getString(R.string.button_dismiss_overlay)
+            setOnClickListener { hideListeningOverlay() }
+        })
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP
+            y = dp(32)
+        }
+        try {
+            windowManager.addView(container, params)
+            overlayView = container
+            updateListeningOverlay(status)
+        } catch (error: RuntimeException) {
+            overlayView = null
+            overlayDetails = null
+            lastError = getString(
+                R.string.error_overlay_show,
+                error.localizedMessage ?: error.javaClass.simpleName
+            )
+            broadcastStatus()
+        }
+    }
+
+    private fun updateListeningOverlay(status: String) {
+        currentStatus = status
+        refreshOverlay()
+        broadcastStatus()
+    }
+
+    private fun refreshOverlay() {
+        overlayDetails?.text = getString(
+            R.string.overlay_details,
+            currentStatus,
+            micState.ifBlank { getString(R.string.mic_starting) },
+            if (wakeScore >= 0f) "%.3f".format(Locale.ROOT, wakeScore)
+            else getString(R.string.score_not_available),
+            lastError.ifBlank { getString(R.string.error_none) }
+        )
+    }
+
+    private fun hideListeningOverlay() {
+        val view = overlayView ?: return
+        try {
+            (getSystemService(WINDOW_SERVICE) as WindowManager).removeView(view)
+        } catch (_: IllegalArgumentException) {
+            // The window was already removed by the system.
+        }
+        overlayView = null
+        overlayDetails = null
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
@@ -775,6 +955,7 @@ class JarvisService : Service() {
 
     override fun onDestroy() {
         enabled = false
+        hideListeningOverlay()
         audioRecord?.let {
             if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) it.stop()
         }
@@ -791,6 +972,10 @@ class JarvisService : Service() {
         const val ACTION_OPEN_APP = "com.ravialapaka.jarvis.OPEN_APP"
         const val EXTRA_STATUS = "status"
         const val EXTRA_ENABLED = "enabled"
+        const val EXTRA_MIC_STATE = "mic_state"
+        const val EXTRA_WAKE_SCORE = "wake_score"
+        const val EXTRA_ERROR = "error"
+        const val ACTION_STATUS_REQUEST = "com.ravialapaka.jarvis.STATUS_REQUEST"
         const val EXTRA_PACKAGE = "package"
         const val ACTION_REVIEW_CONTACTS = "com.ravialapaka.jarvis.REVIEW_CONTACTS"
         const val EXTRA_CONTACT_NAMES = "contact_names"
@@ -800,12 +985,16 @@ class JarvisService : Service() {
         const val ACTION_SELECT_CONTACT = "com.ravialapaka.jarvis.SELECT_CONTACT"
         const val ACTION_CANCEL_MESSAGE = "com.ravialapaka.jarvis.CANCEL_MESSAGE"
         const val WHATSAPP_PACKAGE = "com.whatsapp"
+        private const val PREFS_NAME = "jarvis_service"
+        private const val PREF_ENABLED = "enabled"
+        private const val PREF_LAST_ERROR = "last_error"
         private const val CHANNEL_ID = "jarvis_listening"
         private const val NOTIFICATION_ID = 17
         private const val STOP_REQUEST = 18
         private const val SAMPLE_RATE = 16000
         private const val FRAME_SIZE = 1280
         private const val WAKE_THRESHOLD = 0.5f
+        private const val SCORE_REPORT_INTERVAL_MS = 500L
         private const val PROMPT = "చెప్పండి రవి"
         private const val PROMPT_ID = "jarvis-prompt"
         private const val SPEECH_START_DELAY_MS = 500L
