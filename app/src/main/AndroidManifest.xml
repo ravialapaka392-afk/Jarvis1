@@ -1,0 +1,9 @@
+Create a new Android app "Jarvis" in Kotlin in this repository. I only have an Android phone.
+Step 1 only:
+- A foreground service listens for "Hey Jarvis" using openWakeWord ONNX models with onnxruntime-android (include all required model files).
+- On wake word: reply "చెప్పండి రవి", pause wake detection, recognize my speech (Telugu and English), then resume.
+- "open <app name>" or "<app name> ఓపెన్ చెయ్" opens that app. Handle Android background launch limits.
+- ON/OFF button, permission requests, and clear on-screen error messages.
+- Add a GitHub Actions workflow that builds a debug APK I can download.
+- Give complete files, no placeholders. Keep the code small and simple.
+Do not add WhatsApp or scrolling yet.
